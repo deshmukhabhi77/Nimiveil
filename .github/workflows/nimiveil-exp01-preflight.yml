@@ -1,0 +1,55 @@
+name: Nimiveil Experiment 01 - Cloud preflight
+
+on:
+  push:
+    branches: [experiment-01]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE_SHA: 3724efc6ede3d2d94611c1fe71d1b090ebbb40a7
+      CHROMIUM_VERSION: 153.0.8010.37
+    steps:
+      - name: Measure runner capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
+          nproc
+          free -h
+          df -h
+          docker version
+          available=$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')
+          {
+            echo '## Nimiveil Android ARM64 preflight'
+            echo 'This is a feasibility test only; it does not compile or sign an APK.'
+            echo "- Docker storage available: $((available / 1024 / 1024)) GiB"
+            if (( available < 100 * 1024 * 1024 )); then
+              echo '- Capacity: insufficient for a conventional Chromium checkout/build (100 GiB conservative minimum for this check).'
+            else
+              echo '- Capacity: initial disk check passed; full Docker image and build requirements still need validation.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check pinned upstream Docker image manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in \
+            "uazo/build-deps:$CHROMIUM_VERSION" \
+            "uazo/chromium:$CHROMIUM_VERSION" \
+            "uazo/cromite:$CHROMIUM_VERSION-$BASE_SHA" \
+            "uazo/cromite-build:$CHROMIUM_VERSION-$BASE_SHA"; do
+            if timeout 60 docker manifest inspect "$image" >/dev/null; then
+              echo "- Manifest accessible: $image" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- Manifest not confirmed (missing, rate limited or inaccessible): $image" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo 'No large Docker images pulled, no secrets used, no APK generated.' >> "$GITHUB_STEP_SUMMARY"
