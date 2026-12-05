@@ -1,0 +1,68 @@
+name: Nimiveil Experiment 01.4 - Staged ARM64 build
+
+on:
+  push:
+    branches: [experiment-01.4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nimiveil-exp01-4
+  cancel-in-progress: true
+
+jobs:
+  staged-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate shell script
+        run: bash -n tools/nimiveil/build-arm64-staged.sh
+      - name: Reclaim unused SDK space
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Pull, measure and attempt staged compilation
+        shell: bash
+        run: bash tools/nimiveil/build-arm64-staged.sh
+      - name: Report actual build outcome
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f nimiveil-exp014-output/stages.txt ]]; then
+            cat nimiveil-exp014-output/stages.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -s nimiveil-exp014-output/Nimiveil-exp01.4-arm64.apk ]]; then
+            echo 'Verified ARM64 APK generated.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No APK generated. Inspect stage log and capacity measurements.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload diagnostic reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nimiveil-exp01.4-diagnostics
+          path: |
+            nimiveil-exp014-output/*.txt
+            nimiveil-exp014-output/*.log
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload verified ARM64 APK
+        if: success() && hashFiles('nimiveil-exp014-output/Nimiveil-exp01.4-arm64.apk') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nimiveil-exp01.4-arm64
+          path: |
+            nimiveil-exp014-output/Nimiveil-exp01.4-arm64.apk
+            nimiveil-exp014-output/SHA256SUMS
+            nimiveil-exp014-output/build-info.txt
+          if-no-files-found: error
+          retention-days: 7
