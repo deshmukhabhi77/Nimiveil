@@ -7,9 +7,9 @@ version=$(tr -d '[:space:]' < build/RELEASE)
 [[ "$sha" =~ ^[0-9a-f]{40}$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ "$(uname -m)" == x86_64 ]]
 image="uazo/chromium:$version"
-name="nimiveil-exp012-$(cut -c1-12 <<<"$sha")-$$"
+name="nimiveil-exp013-$(cut -c1-12 <<<"$sha")-$$"
 root=$(docker info --format '{{.DockerRootDir}}')
-output="$PWD/nimiveil-exp012-output"
+output="$PWD/nimiveil-exp013-output"
 mkdir -p "$output"
 report="$output/stages.txt"
 : > "$report"
@@ -21,7 +21,7 @@ gate() {
   log "$phase: $free GiB free (experimental minimum: $minimum GiB)"
   if (( free < minimum )); then
     log "BLOCKED: insufficient space at $phase; no APK produced."
-    exit 0
+    exit 2
   fi
 }
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
@@ -30,7 +30,7 @@ trap cleanup EXIT
 # No second source image or Docker build layers; reuse the existing Chromium image.
 gate before-pull 75
 ram=$(awk '/^MemTotal:/ {print int($2/1048576)}' /proc/meminfo)
-if (( ram < 12 )); then log "BLOCKED: RAM below 12 GiB"; exit 0; fi
+if (( ram < 12 )); then log "BLOCKED: RAM below 12 GiB"; exit 2; fi
 log "RAM: $ram GiB; CPU: $(nproc)"
 log "Pulling $image (large download)"
 timeout 70m docker pull --platform linux/amd64 "$image"
@@ -52,7 +52,7 @@ log "Exact fork tree copied from $sha"
 
 # Guard long-running stages against exhausting the disposable runner's filesystem.
 guarded_exec() {
-  local stage=$1 limit=$2 pid rc
+  local stage=$1 limit=$2 pid rc ticks=0
   shift 2
   docker exec -i "$name" bash -s -- "$@" <&0 >"$output/$stage.log" 2>&1 &
   pid=$!
@@ -62,9 +62,14 @@ guarded_exec() {
       docker stop -t 5 "$name" >/dev/null 2>&1 || true
       wait "$pid" || true
       tail -n 40 "$output/$stage.log" || true
-      exit 0
+      exit 2
     fi
     sleep 15
+    ticks=$((ticks + 1))
+    if (( ticks % 4 == 0 )); then
+      log "$stage running: $(free_gib) GiB free"
+      tail -n 4 "$output/$stage.log" || true
+    fi
   done
   rc=0
   wait "$pid" || rc=$?
@@ -80,6 +85,9 @@ cd "$WORKSPACE"
 test -d chromium/src
 git -C chromium/src config user.name "Nimiveil Build"
 git -C chromium/src config user.email "build@localhost"
+# Avoid repeated automatic packing of the large disposable checkout during git am.
+git -C chromium/src config gc.auto 0
+git -C chromium/src config maintenance.auto false
 # Preserve upstream patch order and all patch files. Do not omit security patches.
 sudo apt-get update
 sudo apt-get install -y sed
@@ -100,9 +108,11 @@ mkdir -p out/nimiveil_arm64
 {
   printf 'target_os = "android"\ntarget_cpu = "arm64"\n'
   cat "$WORKSPACE/cromite/build/cromite.gn_args"
-  printf '\nchrome_pgo_phase = 0\nis_official_build = false\nis_debug = false\nsymbol_level = 0\nblink_symbol_level = 0\ngenerate_linker_map = false\n'
+  printf '\nchrome_pgo_phase = 0\nis_official_build = false\nis_debug = false\nsymbol_level = 0\nblink_symbol_level = 0\nuse_debug_fission = false\ngenerate_linker_map = false\n'
 } > out/nimiveil_arm64/args.gn
 gn gen out/nimiveil_arm64
+gn args out/nimiveil_arm64 --list=use_debug_fission
+gn args out/nimiveil_arm64 --list=symbol_level
 INNER
 gate after-gn 30
 
@@ -111,7 +121,7 @@ set -euo pipefail
 export PATH="$WORKSPACE/chromium/src/third_party/llvm-build/Release+Asserts/bin:$WORKSPACE/depot_tools:/usr/local/go/bin:$WORKSPACE/mtool/bin:$PATH"
 cd "$WORKSPACE/chromium/src"
 # Two jobs on the 15 GiB runner; no desktop, WebView, bundle or symbol archive.
-timeout 210m python3 "$WORKSPACE/depot_tools/siso.py" ninja -C out/nimiveil_arm64 -j 2 chrome_public_apk --offline
+timeout 270m python3 "$WORKSPACE/depot_tools/siso.py" ninja -C out/nimiveil_arm64 -j 2 chrome_public_apk --offline
 apk=out/nimiveil_arm64/apks/ChromePublic.apk
 test -s "$apk"
 signer=$(find third_party/android_sdk/public/build-tools -type f -name apksigner | sort -V | tail -1)
@@ -124,6 +134,6 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 PY
 INNER
 
-docker cp "$name:/home/lg/working_dir/chromium/src/out/nimiveil_arm64/apks/ChromePublic.apk" "$output/Nimiveil-exp01.2-arm64.apk"
-(cd "$output" && sha256sum Nimiveil-exp01.2-arm64.apk > SHA256SUMS)
-log "APK VERIFIED: Nimiveil-exp01.2-arm64.apk"
+docker cp "$name:/home/lg/working_dir/chromium/src/out/nimiveil_arm64/apks/ChromePublic.apk" "$output/Nimiveil-exp01.3-arm64.apk"
+(cd "$output" && sha256sum Nimiveil-exp01.3-arm64.apk > SHA256SUMS)
+log "APK VERIFIED: Nimiveil-exp01.3-arm64.apk"
