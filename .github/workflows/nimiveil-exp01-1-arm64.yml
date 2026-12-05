@@ -1,0 +1,87 @@
+name: Nimiveil Experiment 01.1 - ARM64 cloud build
+
+on:
+  push:
+    branches: [experiment-01.1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nimiveil-exp01-1
+  cancel-in-progress: true
+
+jobs:
+  hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate build helper
+        run: bash -n tools/nimiveil/build-arm64.sh
+      - name: Reclaim unused hosted-runner SDK space
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Inspect source image and gate build
+        id: capacity
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < build/RELEASE)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          image="uazo/chromium:$version"
+          docker_root=$(docker info --format '{{.DockerRootDir}}')
+          disk=$(df -Pk "$docker_root" | awk 'NR==2 {print $4}')
+          ram=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+          {
+            echo '## Experiment 01.1 — hosted capacity'
+            echo "CPU: $(nproc)"
+            echo "RAM: $((ram / 1024 / 1024)) GiB"
+            echo "Docker free space: $((disk / 1024 / 1024)) GiB"
+            echo "Source image: $image"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          manifest=false
+          if timeout 90 docker manifest inspect --verbose "$image" > /tmp/nimiveil-manifest.json; then
+            manifest=true
+            python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          with open('/tmp/nimiveil-manifest.json') as f:
+              m = json.load(f)
+          entries = m if isinstance(m, list) else [m]
+          for entry in entries:
+              desc = entry.get('Descriptor', {})
+              platform = desc.get('platform', {})
+              body = entry.get('SchemaV2Manifest', entry.get('OCIManifest', entry))
+              layers = body.get('layers', [])
+              if layers:
+                  print('Compressed layer size (GiB): %.2f; architecture: %s' %
+                        (sum(x.get('size', 0) for x in layers) / 2**30, platform.get('architecture', 'unknown')))
+          PY
+          fi
+          echo "Source manifest accessible: $manifest" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$manifest" == true ]] && (( disk >= 200*1024*1024 && ram >= 12*1024*1024 )); then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo 'Initial gates passed; attempting compilation.' | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo 'BUILD BLOCKED: source manifest or capacity gate not met. No APK generated.' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Compile and verify experimental ARM64 APK
+        if: steps.capacity.outputs.ready == 'true'
+        run: bash tools/nimiveil/build-arm64.sh
+      - name: Upload ARM64 APK and checksum
+        if: steps.capacity.outputs.ready == 'true' && success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nimiveil-exp01.1-arm64
+          path: nimiveil-artifacts/
+          if-no-files-found: error
+          retention-days: 7
